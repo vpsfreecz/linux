@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/init.h>
+#include <linux/jiffies.h>
+#include <linux/mutex.h>
+#include <linux/slab.h>
 #include <linux/smp.h>
 #include <linux/timex.h>
 #include <linux/string.h>
@@ -6,6 +10,7 @@
 #include <linux/cpufreq.h>
 #include <asm/prctl.h>
 #include <linux/proc_fs.h>
+#include <linux/user_namespace.h>
 
 #include "cpu.h"
 
@@ -60,13 +65,47 @@ static void show_cpuinfo_misc(struct seq_file *m, struct cpuinfo_x86 *c)
 }
 #endif
 
+static struct mutex show_cpuinfo_cache_mutexes[NR_CPUS];
+static unsigned long show_cpuinfo_cache_jiffies[NR_CPUS];
+static char *show_cpuinfo_cache[NR_CPUS];
+
+/* Initialize every slot before /proc/cpuinfo is registered. */
+static int __init show_cpuinfo_cache_init(void)
+{
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+		mutex_init(&show_cpuinfo_cache_mutexes[cpu]);
+
+	return 0;
+}
+core_initcall(show_cpuinfo_cache_init);
+
 static int show_cpuinfo(struct seq_file *m, void *v)
 {
 	struct cpuinfo_x86 *c = v;
+	unsigned long now;
 	unsigned int cpu;
+	size_t count;
 	int i;
 
 	cpu = c->cpu_index;
+
+	mutex_lock(&show_cpuinfo_cache_mutexes[cpu]);
+	now = jiffies;
+	if (now - show_cpuinfo_cache_jiffies[cpu] > msecs_to_jiffies(5000)) {
+		char *cache = show_cpuinfo_cache[cpu];
+
+		show_cpuinfo_cache[cpu] = NULL;
+		kfree(cache);
+	}
+	if (show_cpuinfo_cache[cpu]) {
+		seq_puts(m, show_cpuinfo_cache[cpu]);
+		goto out;
+	}
+
+	count = m->count;
+
 	seq_printf(m, "processor\t: %u\n"
 		   "vendor_id\t: %s\n"
 		   "cpu family\t: %d\n"
@@ -150,6 +189,15 @@ static int show_cpuinfo(struct seq_file *m, void *v)
 
 	seq_puts(m, "\n\n");
 
+	/* Cache only this complete record, not any preceding records. */
+	if (!seq_has_overflowed(m)) {
+		show_cpuinfo_cache[cpu] = kmemdup_nul(m->buf + count,
+						      m->count - count, GFP_KERNEL);
+		if (show_cpuinfo_cache[cpu])
+			show_cpuinfo_cache_jiffies[cpu] = now;
+	}
+out:
+	mutex_unlock(&show_cpuinfo_cache_mutexes[cpu]);
 	return 0;
 }
 
