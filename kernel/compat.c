@@ -147,15 +147,13 @@ COMPAT_SYSCALL_DEFINE3(sched_getaffinity, compat_pid_t,  pid, unsigned int, len,
 	int ret;
 	cpumask_var_t mask;
 
-	if ((len * BITS_PER_BYTE) < nr_cpu_ids)
-		return -EINVAL;
-	if (len & (sizeof(compat_ulong_t)-1))
+	if (!len || (len & (sizeof(compat_ulong_t) - 1)))
 		return -EINVAL;
 
 	if (!zalloc_cpumask_var(&mask, GFP_KERNEL))
-		return -ENOMEM;
+		return (len * BITS_PER_BYTE) < nr_cpu_ids ? -EINVAL : -ENOMEM;
 
-	ret = sched_getaffinity(pid, mask);
+	ret = sched_getaffinity_user(pid, mask, len);
 	if (ret == 0) {
 		unsigned int retlen = min(len, cpumask_size());
 

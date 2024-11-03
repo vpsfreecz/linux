@@ -894,6 +894,9 @@ struct task_struct {
 #endif
 	unsigned short			migration_flags;
 
+	bool				set_fake_cpu_mask;
+	cpumask_t			fake_cpu_mask;
+
 #ifdef CONFIG_PREEMPT_RCU
 	int				rcu_read_lock_nesting;
 	union rcu_special		rcu_read_unlock_special;
@@ -2198,6 +2201,7 @@ static inline bool vcpu_is_preempted(int cpu)
 
 extern long sched_setaffinity(pid_t pid, const struct cpumask *new_mask);
 extern long sched_getaffinity(pid_t pid, struct cpumask *mask);
+long sched_getaffinity_user(pid_t pid, struct cpumask *mask, unsigned int len);
 
 #ifndef TASK_SIZE_OF
 #define TASK_SIZE_OF(tsk)	TASK_SIZE
