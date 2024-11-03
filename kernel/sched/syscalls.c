@@ -10,6 +10,7 @@
 #include <linux/sched.h>
 #include <linux/cpuset.h>
 #include <linux/sched/debug.h>
+#include <linux/vpsadminos.h>
 
 #include <uapi/linux/sched/types.h>
 
@@ -1259,6 +1260,27 @@ long sched_setaffinity(pid_t pid, const struct cpumask *in_mask)
 	if (p->flags & PF_NO_SETAFFINITY)
 		return -EINVAL;
 
+	if (current->nsproxy && current->nsproxy->cgroup_ns != &init_cgroup_ns) {
+		struct cpumask fake_mask, new_mask;
+		if (!fake_online_cpumask(p, &fake_mask))
+			goto orig;
+		if (!check_same_owner(p)) {
+			rcu_read_lock();
+			if (!ns_capable(__task_cred(p)->user_ns, CAP_SYS_NICE)) {
+				rcu_read_unlock();
+				return -EPERM;
+			}
+			rcu_read_unlock();
+		}
+		cpumask_and(&new_mask, in_mask, &fake_mask);
+		if (cpumask_empty(&new_mask))
+			return -EINVAL;
+		set_fake_affinity_cpumask(p, &new_mask);
+		return 0;
+	}
+
+orig:
+
 	if (!check_same_owner(p)) {
 		guard(rcu)();
 		if (!ns_capable(__task_cred(p)->user_ns, CAP_SYS_NICE))
@@ -1342,7 +1364,43 @@ long sched_getaffinity(pid_t pid, struct cpumask *mask)
 		return retval;
 
 	guard(raw_spinlock_irqsave)(&p->pi_lock);
-	cpumask_and(mask, &p->cpus_mask, cpu_active_mask);
+	if (!fake_affinity_cpumask(p, mask))
+		cpumask_and(mask, &p->cpus_mask, cpu_active_mask);
+
+	return 0;
+}
+
+/* Userspace-only length handling; keep sched_getaffinity() unchanged. */
+long sched_getaffinity_user(pid_t pid, struct cpumask *mask, unsigned int len)
+{
+	struct task_struct *p;
+	bool fake;
+
+	/* Keep the original unsigned-expression classification, including wrap. */
+	if (!((len * BITS_PER_BYTE) < nr_cpu_ids))
+		return sched_getaffinity(pid, mask);
+
+	/* Only genuinely short lengths may take the virtual-affinity exception. */
+	if (!len || len >= DIV_ROUND_UP(nr_cpu_ids, BITS_PER_BYTE))
+		return -EINVAL;
+
+	{
+		guard(rcu)();
+		p = find_process_by_pid(pid);
+		if (!p || security_task_getscheduler(p))
+			return -EINVAL;
+
+		guard(raw_spinlock_irqsave)(&p->pi_lock);
+		fake = fake_affinity_cpumask(p, mask);
+	}
+
+	if (!fake)
+		return -EINVAL;
+
+	/* Check actual IDs, not weight: never truncate a sparse virtual mask. */
+	if (find_next_bit(cpumask_bits(mask), nr_cpu_ids,
+			  len * BITS_PER_BYTE) < nr_cpu_ids)
+		return -EINVAL;
 
 	return 0;
 }
@@ -1362,15 +1420,13 @@ SYSCALL_DEFINE3(sched_getaffinity, pid_t, pid, unsigned int, len,
 	int ret;
 	cpumask_var_t mask;
 
-	if ((len * BITS_PER_BYTE) < nr_cpu_ids)
-		return -EINVAL;
-	if (len & (sizeof(unsigned long)-1))
+	if (!len || (len & (sizeof(unsigned long) - 1)))
 		return -EINVAL;
 
 	if (!zalloc_cpumask_var(&mask, GFP_KERNEL))
-		return -ENOMEM;
+		return (len * BITS_PER_BYTE) < nr_cpu_ids ? -EINVAL : -ENOMEM;
 
-	ret = sched_getaffinity(pid, mask);
+	ret = sched_getaffinity_user(pid, mask, len);
 	if (ret == 0) {
 		unsigned int retlen = min(len, cpumask_size());
 
