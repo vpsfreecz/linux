@@ -184,6 +184,8 @@ static inline struct task_struct *alloc_task_struct_node(int node)
 
 static inline void free_task_struct(struct task_struct *tsk)
 {
+	if (tsk->syslog_ns_for_child_name)
+		kfree(tsk->syslog_ns_for_child_name);
 	kmem_cache_free(task_struct_cachep, tsk);
 }
 
@@ -1122,6 +1124,9 @@ static struct task_struct *dup_task_struct(struct task_struct *orig, int node)
 		return NULL;
 
 	err = arch_dup_task_struct(tsk, orig);
+	/* The copied pending name is still owned by orig, even on error. */
+	tsk->syslog_ns_for_child = false;
+	tsk->syslog_ns_for_child_name = NULL;
 	if (err)
 		goto free_tsk;
 
@@ -2423,6 +2428,11 @@ __latent_entropy struct task_struct *copy_process(
 	retval = user_events_fork(p, clone_flags);
 	if (retval)
 		goto bad_fork_cleanup_mm;
+	/* Transfer the one-shot request only once namespace copying is reached. */
+	p->syslog_ns_for_child = current->syslog_ns_for_child;
+	p->syslog_ns_for_child_name = current->syslog_ns_for_child_name;
+	current->syslog_ns_for_child = false;
+	current->syslog_ns_for_child_name = NULL;
 	retval = copy_namespaces(clone_flags, p);
 	if (retval)
 		goto bad_fork_cleanup_user_events;
