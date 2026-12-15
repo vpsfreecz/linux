@@ -485,6 +485,7 @@ nlmsvc_lock(struct svc_rqst *rqstp, struct nlm_file *file,
 	int			error;
 	int			mode;
 	int			async_block = 0;
+	bool			async_lock;
 	__be32			ret;
 
 	dprintk("lockd: nlmsvc_lock(%s/%ld, ty=%d, pi=%d, %Ld-%Ld, bl=%d)\n",
@@ -495,7 +496,12 @@ nlmsvc_lock(struct svc_rqst *rqstp, struct nlm_file *file,
 				(long long)lock->fl.fl_end,
 				wait);
 
-	if (!locks_can_async_lock(nlmsvc_file_file(file)->f_op)) {
+	/*
+	 * Keep generic POSIX waiters polling. A deferred server request
+	 * can acquire the lock after its client has shut down.
+	 */
+	async_lock = nlmsvc_file_file(file)->f_op->fop_flags & FOP_ASYNC_LOCK;
+	if (!async_lock) {
 		async_block = wait;
 		wait = 0;
 	}
@@ -549,8 +555,7 @@ nlmsvc_lock(struct svc_rqst *rqstp, struct nlm_file *file,
 	 * requests on the underlaying ->lock() implementation but
 	 * only one nlm_block to being granted by lm_grant().
 	 */
-	if (locks_can_async_lock(nlmsvc_file_file(file)->f_op) &&
-	    !list_empty(&block->b_list)) {
+	if (async_lock && !list_empty(&block->b_list)) {
 		spin_unlock(&nlm_blocked_lock);
 		ret = nlm_lck_blocked;
 		goto out;
